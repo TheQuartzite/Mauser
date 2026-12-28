@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 from typing import Callable, Optional
 
-USER_AGENT = "Mauser/1.2.1 (Linux)"
+USER_AGENT = "Mauser/2.0 (Linux)"
 TIMEOUT = 30
 
 

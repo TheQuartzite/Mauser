@@ -14,7 +14,7 @@ not work with my install. So I made my own. Mauser talks to the Steam copy of
 the game inside its Proton prefix directly, and it is one file you download
 and run.
 
-It is version 1.2.0 and it has been used on exactly one machine: mine (Bazzite,
+It is version 2.0 and it has been used on exactly one machine: mine (Bazzite,
 KDE, Wayland). It may well work on yours. If it does not, please open an issue
 and tell me what happened.
 
@@ -71,7 +71,7 @@ browser (OAuth 2.0 with PKCE). Mauser does not use API keys and has nowhere to
 enter one. The sign-in code is in `nexus_auth.py`. It needs a client ID that
 only Nexus Mods can issue, and stays off without it.
 
-If you entered an API key in version 1.0, version 1.2.1 deletes it from
+If you entered an API key in an earlier version, version 2.0 deletes it from
 Mauser's settings the first time it starts. You can also revoke it on the
 [API access page](https://www.nexusmods.com/users/myaccount?tab=api).
 

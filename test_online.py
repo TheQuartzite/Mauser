@@ -74,10 +74,11 @@ class Fake(BaseHTTPRequestHandler):
         Fake.requests.append(self.path)
         url = urllib.parse.urlsplit(self.path)
         path, query = url.path, urllib.parse.parse_qs(url.query)
-        key = self.headers.get("apikey", "")
+        assert self.headers.get("apikey") is None, "an API key was sent"
+        key = self.headers.get("Authorization", "").replace("Bearer ", "", 1)
         if path.startswith("/v1/"):
             if key not in ("FREE", "PREMIUM"):
-                return self._send(401, {"message": "Please provide a valid API Key"})
+                return self._send(401, {"message": "Unauthorized"})
             if path == "/v1/users/validate.json":
                 return self._send(200, {"name": "tester", "is_premium": key == "PREMIUM", "user_id": 7})
             if path == "/v1/games/fallout4.json":
@@ -210,6 +211,20 @@ class Fake(BaseHTTPRequestHandler):
         self._send(200, {"data": {"mods": {"totalCount": len(nodes), "nodes": nodes[off:off + count]}}})
 
 
+class Signed:
+    """Stands in for a signed-in account."""
+    signed_in = True
+
+    def __init__(self, token):
+        self._token = token
+
+    def token(self):
+        return self._token
+
+    def user_info(self):
+        return {"name": "tester", "is_premium": self._token == "PREMIUM"}
+
+
 def start_fake():
     server = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -234,21 +249,21 @@ def run():
     assert "<script" not in h and "javascript:" not in h and '<a href="https://ok.example/a?b=1&amp;c=2">ok</a>' in h and "x.png" not in h
     assert p.safe_file_name("../../etc/pass wd?.zip") == "pass wd_.zip" and p.safe_file_name("...") == "download.zip"
 
-    # no key, bad key
+    # not signed in, sign-in not accepted
     try:
-        p.NexusProvider("").browse("trending")
-        raise AssertionError("worked without a key")
-    except p.NeedsKey:
+        p.NexusProvider().browse("trending")
+        raise AssertionError("worked without signing in")
+    except p.NeedsSignIn:
         pass
     try:
-        p.NexusProvider("WRONG").validate()
-        raise AssertionError("bad key accepted")
+        p.NexusProvider(Signed("WRONG")).categories()
+        raise AssertionError("bad sign-in accepted")
     except p.ProviderError as e:
-        assert "rejected" in str(e)
+        assert "did not accept" in str(e)
 
     for mode in ("ok", "alt"):
         Fake.graphql_mode = mode
-        nx = p.NexusProvider("FREE")
+        nx = p.NexusProvider(Signed("FREE"))
         assert nx.validate()["name"] == "tester" and not nx.is_premium()
         trending = nx.browse("trending")
         assert [m.name for m in trending] == ["Better Pistols", "Pistol Sounds", "Grown-up Pistols"]      # hidden one dropped
@@ -263,7 +278,7 @@ def run():
 
     # categories
     Fake.graphql_mode = "ok"
-    nx = p.NexusProvider("FREE")
+    nx = p.NexusProvider(Signed("FREE"))
     cats = nx.categories()
     assert cats == [("9", "Armour"), ("5", "Audio - SFX"), ("12", "Weapons")], cats      # umbrella entry dropped, sorted
     assert [m.name for m in nx.browse("endorsements", 0, "12")] == ["Better Pistols", "Grown-up Pistols"]
@@ -281,7 +296,7 @@ def run():
     assert nx.search("sounds", 0, "12") == []
     Fake.search_style = "any"
     Fake.category_filter = False                 # the interface has no category filter: fall back, and say so
-    nx = p.NexusProvider("FREE")
+    nx = p.NexusProvider(Signed("FREE"))
     nx.categories()
     assert [m.name for m in nx.browse("endorsements", 0, "12")] == ["Better Pistols", "Grown-up Pistols"]
     assert "unavailable" in nx.search_note and "no category field" in nx.last_error
@@ -290,15 +305,15 @@ def run():
     Fake.category_filter = True
 
     # an author's other mods: by account when possible, else by the author text
-    nx = p.NexusProvider("FREE")
+    nx = p.NexusProvider(Signed("FREE"))
     full = nx.details(nx.search("better")[0]).summary
     assert (full.author, full.uploader, full.uploader_id) == ("Ana", "ana_account", "77")
     assert [m.name for m in nx.by_author(full)] == ["Better Pistols", "Grown-up Pistols"]      # same account, other author text
     Fake.author_filters = ["author"]
-    nx = p.NexusProvider("FREE")
+    nx = p.NexusProvider(Signed("FREE"))
     assert [m.name for m in nx.by_author(full)] == ["Better Pistols"]
     Fake.author_filters = []
-    nx = p.NexusProvider("FREE")
+    nx = p.NexusProvider(Signed("FREE"))
     try:
         nx.by_author(full)
         raise AssertionError("author list without a filter")
@@ -306,7 +321,7 @@ def run():
         assert "cannot list" in str(e) and "no author field" in nx.last_error
     Fake.author_filters = ["uploaderId", "author"]
 
-    nx = p.NexusProvider("FREE")
+    nx = p.NexusProvider(Signed("FREE"))
     assert nx.newer_file("101", "13").id == "11" and nx.newer_file("101", "11") is None and nx.newer_file("101", "12") is None
     assert nx.newer_file("101", "999") is None and nx.newer_file("102", "21") is None
     det = nx.details(nx.search("better")[0])
@@ -333,7 +348,7 @@ def run():
         raise AssertionError("expired link accepted")
     except p.ProviderError as e:
         assert "expired" in str(e)
-    premium = p.NexusProvider("PREMIUM")
+    premium = p.NexusProvider(Signed("PREMIUM"))
     assert premium.is_premium() and premium.download_url(mod, f) == url
 
     # downloading
@@ -370,7 +385,7 @@ def run():
 
     # search falls back when the undocumented endpoint misbehaves
     Fake.graphql_mode = "broken"
-    nx = p.NexusProvider("FREE")
+    nx = p.NexusProvider(Signed("FREE"))
     assert [m.name for m in nx.search("sounds")] == ["Pistol Sounds"] and "unavailable" in nx.search_note
     assert "doesn't exist" in nx.last_error
     assert len(nx.browse("endorsements")) == 3 and "unavailable" in nx.search_note

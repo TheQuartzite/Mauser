@@ -4,7 +4,7 @@ Each provider turns a site's API into the same small set of objects (ModSummary,
 ModDetails, ModFile), so the browser screen does not care which site it shows.
 
 Nexus Mods notes:
-  * The documented v1 API needs the user's personal API key for everything.
+  * The documented v1 API needs the user to be signed in (OAuth, see nexus_auth.py) for everything.
   * It only hands out download addresses directly to Premium members. Everyone
     else gets them through the site's "Mod manager download" button, which
     produces an nxm:// link carrying a short-lived key.
@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 import net
+import nexus_auth
 from common import APP_NAME, APP_VERSION
 
 GAME_DOMAIN = "fallout4"
@@ -33,8 +34,8 @@ class ProviderError(Exception):
     pass
 
 
-class NeedsKey(ProviderError):
-    """The provider needs an API key that has not been entered yet."""
+class NeedsSignIn(ProviderError):
+    """The provider needs the user to sign in first."""
 
 
 class NeedsWebsite(ProviderError):
@@ -188,8 +189,8 @@ def bbcode_to_html(text: str) -> str:
 class Provider:
     id = ""
     name = ""
-    needs_key = False
-    key_help = ""
+    needs_sign_in = False
+    sign_in_help = ""
 
     def feeds(self) -> list:
         """[(key, label)] of browsable lists."""
@@ -220,15 +221,15 @@ class Provider:
 class NexusProvider(Provider):
     id = "nexus"
     name = "Nexus Mods"
-    needs_key = True
-    no_key_text = "Nexus Mods needs your personal API key. Add it in Settings."
-    key_help = ("Sign in at nexusmods.com, open your account settings, go to \"API Keys\" and copy the "
-                "Personal API Key at the bottom of that page.")
+    needs_sign_in = True
+    signed_out_text = "You are not signed in to Nexus Mods."
+    sign_in_help = "Open Settings and press \"Sign in with Nexus Mods\". Your browser opens and you sign in there."
     PAGE = 20
 
     search_trace = ""           # what the last search tried, for the activity board
-    def __init__(self, api_key: str = ""):
-        self.api_key = api_key.strip()
+
+    def __init__(self, account: Optional[nexus_auth.Account] = None):
+        self.account = account
         self.api = os.environ.get("MODMANN_NEXUS_API", "https://api.nexusmods.com/v1").rstrip("/")
         self.graphql = os.environ.get("MODMANN_NEXUS_GRAPHQL", "https://api.nexusmods.com/v2/graphql")
         self.site = os.environ.get("MODMANN_NEXUS_SITE", "https://www.nexusmods.com").rstrip("/")
@@ -241,26 +242,38 @@ class NexusProvider(Provider):
     # -- plumbing -----------------------------------------------------------
 
     def _headers(self) -> dict:
-        h = {"Application-Name": APP_NAME, "Application-Version": APP_VERSION.split()[0]}
-        if self.api_key:
-            h["apikey"] = self.api_key
-        return h
+        return {"Application-Name": APP_NAME, "Application-Version": APP_VERSION.split()[0],
+                "Authorization": "Bearer " + self._token()}
+
+    @property
+    def signed_in(self) -> bool:
+        return self.account is not None and self.account.signed_in
+
+    def _token(self) -> str:
+        if not self.signed_in:
+            raise NeedsSignIn(self.signed_out_text)
+        try:
+            return self.account.token()
+        except nexus_auth.SignedOut as e:
+            raise NeedsSignIn(str(e))
+        except nexus_auth.AuthError as e:
+            raise ProviderError(str(e))
 
     def _v1(self, path: str):
-        if not self.api_key:
-            raise NeedsKey(self.no_key_text)
+        headers = self._headers()
         try:
-            return net.get_json("%s/%s" % (self.api, path.lstrip("/")), self._headers())
+            return net.get_json("%s/%s" % (self.api, path.lstrip("/")), headers)
         except net.NetError as e:
             if e.status == 401:
-                raise ProviderError("Nexus Mods rejected the API key. Check it in Settings.")
+                raise ProviderError("Nexus Mods did not accept the sign-in. Sign out and in again in Settings.")
             if e.status == 429:
                 raise ProviderError("Nexus Mods rate limit reached. Try again in a while.")
             raise ProviderError(str(e))
 
     def _gql(self, query: str, variables: Optional[dict] = None) -> dict:
+        headers = self._headers()
         try:
-            doc = net.post_json(self.graphql, {"query": query, "variables": variables or {}}, self._headers())
+            doc = net.post_json(self.graphql, {"query": query, "variables": variables or {}}, headers)
         except net.NetError as e:
             self.last_error = "%s %s" % (e, e.body[:300])
             raise ProviderError(str(e))
@@ -270,14 +283,18 @@ class NexusProvider(Provider):
         return doc["data"]
 
     def validate(self) -> dict:
-        """Check the key; returns the account info (name, is_premium, ...)."""
-        self.user = self._v1("users/validate.json")
-        if not isinstance(self.user, dict):
-            self.user = {}
+        """Who is signed in: {"name", "is_premium"}."""
+        self._token()
+        try:
+            self.user = self.account.user_info()
+        except nexus_auth.SignedOut as e:
+            raise NeedsSignIn(str(e))
+        except nexus_auth.AuthError as e:
+            raise ProviderError(str(e))
         return self.user
 
     def is_premium(self) -> bool:
-        if self.user is None and self.api_key:
+        if self.user is None and self.signed_in:
             try:
                 self.validate()
             except ProviderError:
@@ -795,24 +812,19 @@ class GitHubProvider(Provider):
 
 
 def dormant_nexus() -> "NexusProvider":
-    """A Nexus provider that never has a key: every request for it explains that the support is switched off."""
+    """A Nexus provider nobody can sign in to: every request for it explains that the support is switched off."""
     import common
-    nexus = NexusProvider("")
-    nexus.key_help = common.NEXUS_UNAVAILABLE_TEXT if not common.NEXUS_AVAILABLE else common.NEXUS_OFF_TEXT
-    nexus.no_key_text = "Nexus Mods is not in use."
+    nexus = NexusProvider()
+    nexus.sign_in_help = common.NEXUS_UNAVAILABLE_TEXT
+    nexus.signed_out_text = "Nexus Mods is not in use."
     return nexus
 
 
-def all_providers(nexus_key: str = "", nexus_on: bool = True) -> list:
+def all_providers(account: Optional[nexus_auth.Account] = None) -> list:
     import common
     if not common.NEXUS_AVAILABLE:
         return [GitHubProvider()]                 # Nexus is not offered at all in this version
-    nexus = NexusProvider(nexus_key if nexus_on else "")
-    if not nexus_on:
-        from common import NEXUS_OFF_TEXT
-        nexus.key_help = NEXUS_OFF_TEXT          # what the Browse tab and messages say instead of asking for a key
-        nexus.no_key_text = "Nexus Mods is not in use."
-    return [nexus, GitHubProvider()]
+    return [NexusProvider(account), GitHubProvider()]
 
 
 def safe_file_name(name: str, fallback: str = "download.zip") -> str:

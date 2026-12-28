@@ -10,7 +10,7 @@ import urllib.parse
 import urllib.request
 from typing import Callable, Optional
 
-USER_AGENT = "Mauser/0.8 (Linux; personal mod manager)"
+USER_AGENT = "Mauser/1.2.1 (Linux)"
 TIMEOUT = 30
 
 
@@ -55,6 +55,26 @@ def clean_url(url: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, query, ""))
 
 
+class _Redirects(urllib.request.HTTPRedirectHandler):
+    """Follow redirects, but never carry a sign-in to another server."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urllib.parse.urlsplit(newurl)[:2] != urllib.parse.urlsplit(req.full_url)[:2]:
+            new.remove_header("Authorization")
+        return new
+
+
+_opener = None
+
+
+def _open(request: urllib.request.Request):
+    global _opener
+    if _opener is None:
+        _opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=tls_context()), _Redirects())
+    return _opener.open(request, timeout=TIMEOUT)
+
+
 def _request(url: str, headers: Optional[dict] = None, data: Optional[bytes] = None) -> urllib.request.Request:
     if not url.lower().startswith(("https://", "http://")):
         raise NetError("refusing to open a non-web address: %s" % url[:80])
@@ -81,7 +101,7 @@ def _fail(url: str, e: Exception) -> NetError:
 
 def get_bytes(url: str, headers: Optional[dict] = None, limit: int = 32 << 20) -> bytes:
     try:
-        with urllib.request.urlopen(_request(url, headers), timeout=TIMEOUT, context=tls_context()) as r:
+        with _open(_request(url, headers)) as r:
             data = r.read(limit + 1)
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
         raise _fail(url, e)
@@ -100,13 +120,23 @@ def get_json(url: str, headers: Optional[dict] = None):
 
 
 def post_json(url: str, payload, headers: Optional[dict] = None):
-    h = {"Content-Type": "application/json"}
+    return _post(url, "application/json", json.dumps(payload).encode("utf-8"), headers)
+
+
+def post_form(url: str, fields: dict, headers: Optional[dict] = None):
+    return _post(url, "application/x-www-form-urlencoded", urllib.parse.urlencode(fields).encode("ascii"), headers)
+
+
+def _post(url: str, kind: str, body: bytes, headers: Optional[dict] = None):
+    h = {"Content-Type": kind}
     h.update(headers or {})
     try:
-        with urllib.request.urlopen(_request(url, h, json.dumps(payload).encode("utf-8")), timeout=TIMEOUT, context=tls_context()) as r:
+        with _open(_request(url, h, body)) as r:
             raw = r.read(32 << 20)
     except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as e:
         raise _fail(url, e)
+    if not raw.strip():
+        return {}
     try:
         return json.loads(raw.decode("utf-8", "replace"))
     except ValueError:
@@ -123,7 +153,7 @@ def download(url: str, dest: str, progress: Optional[Callable[[int, int], None]]
     h = {"Accept": "*/*"}
     h.update(headers or {})
     try:
-        with urllib.request.urlopen(_request(url, h), timeout=TIMEOUT, context=tls_context()) as r, open(part, "wb") as out:
+        with _open(_request(url, h)) as r, open(part, "wb") as out:
             total = int(r.headers.get("Content-Length") or 0)
             done = 0
             while True:

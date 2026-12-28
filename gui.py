@@ -30,6 +30,7 @@ import net
 import providers as prov
 import steam
 import theme
+from signin import SignInRow
 from browse import BrowseTab, human_size
 from gamepage import GameSettingsTab
 import common
@@ -39,7 +40,7 @@ import profiles
 import tools
 from core import Manager, Mod
 from loadorder import LoadOrder
-from common import APP_NAME, APP_VERSION, SWAP_MOD_NAME, SWAP_SOURCE, OLD_SWAP_SOURCES, clean_mod_name, diagnostics, nexus_enabled, nexus_key
+from common import APP_NAME, APP_VERSION, SWAP_MOD_NAME, SWAP_SOURCE, OLD_SWAP_SOURCES, clean_mod_name, diagnostics
 
 
 class _Task(QThread):
@@ -377,34 +378,15 @@ class SettingsDialog(QDialog):
         self.theme_box.currentIndexChanged.connect(
             lambda _i: self.tile.setEnabled(str(self.theme_box.currentData()).startswith("bahnhof")))
         self.tile.setEnabled(str(self.theme_box.currentData()).startswith("bahnhof"))
-        self.nexus_on = QCheckBox("Switch on the experimental Nexus Mods features (browse, one-click install, update checks)")
-        self.nexus_on.setChecked(nexus_enabled(mgr.settings))
-        self.nexus_on.setToolTip("These use your own Nexus Mods API key. Nexus Mods has not yet approved this app, and its rules "
-                                 "allow personal keys only for personal use and testing, so it may stop working.")
-        form.addRow("Nexus Mods", self.nexus_on)
-        self.nexus_key = QLineEdit(str(mgr.settings.get("nexus_key", "")))
-        self.nexus_on.toggled.connect(self.nexus_key.setEnabled)
-        self.nexus_key.setEnabled(self.nexus_on.isChecked())
-        if not common.NEXUS_AVAILABLE:
+        self.sign_in = None
+        if common.NEXUS_AVAILABLE:
+            self.sign_in = SignInRow(mgr.nexus)
+            self.finished.connect(lambda _r: self.sign_in.close_down())
+            form.addRow("Nexus Mods", self.sign_in)
+        else:
             unavailable = QLabel(common.NEXUS_UNAVAILABLE_TEXT)
             unavailable.setWordWrap(True)
-            form.removeRow(self.nexus_on)                     # the switch and the key box come back with the feature
-            self.nexus_on = QCheckBox(self)
-            self.nexus_on.hide()
-            self.nexus_on.setChecked(bool(mgr.settings.get("nexus_enabled")))      # kept as it was, for when it returns
             form.addRow("Nexus Mods", unavailable)
-        self.nexus_key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.nexus_key.setPlaceholderText("Personal API key from your Nexus Mods account settings")
-        key_row = self._with_buttons(self.nexus_key, [("Check", self._check_key)])
-        self.key_status = QLabel(prov.NexusProvider.key_help)
-        self.key_status.setWordWrap(True)
-        if common.NEXUS_AVAILABLE:
-            form.addRow("Nexus Mods API key", key_row)
-            form.addRow("", self.key_status)
-        else:                                   # kept, unseen, so the saved key passes through Settings untouched
-            for w in (key_row, self.key_status):
-                w.setParent(self)
-                w.hide()
         self.discord_on = QCheckBox("Show what I am doing in Discord (Rich Presence)")
         self.discord_on.setChecked(bool(mgr.settings.get("discord_on")))
         form.addRow("Discord", self.discord_on)
@@ -494,20 +476,6 @@ class SettingsDialog(QDialog):
         self._about_dialog = dlg
         dlg.exec()
 
-    def _check_key(self) -> None:
-        key = self.nexus_key.text().strip()
-        if not key:
-            self.key_status.setText(prov.NexusProvider.key_help)
-            return
-        try:
-            user = run_busy(self, "Checking the key with Nexus Mods…", prov.NexusProvider(key).validate)
-        except prov.ProviderError as e:
-            self.key_status.setText(str(e))
-            return
-        self.key_status.setText("Signed in as %s. %s" % (
-            user.get("name") or "unknown", "Premium account: installs are one click." if user.get("is_premium")
-            else "Free account: installs go through the download button on the Nexus page."))
-
     def _purge(self) -> None:
         if QMessageBox.question(self, "Remove all mod files",
                                 "This takes every file this app placed out of the game folder and puts back "
@@ -530,8 +498,6 @@ class SettingsDialog(QDialog):
                                                   ".../steamapps/compatdata/377160/pfx")
             return
         self.result_game, self.result_prefix, self.result_mode = game, prefix, self.mode.currentData()
-        self.result_key = self.nexus_key.text().strip()
-        self.result_nexus_on = self.nexus_on.isChecked()
         self.result_tile = self.tile.currentData()
         self.result_theme = self.theme_box.currentData()
         self.result_discord = (self.discord_on.isChecked(), self.discord_id.text().strip(), self.discord_save.isChecked())
@@ -788,7 +754,7 @@ class MainWindow(QMainWindow):
         split.setChildrenCollapsible(False)
         lay.addWidget(split, 1)
 
-        self.providers = prov.all_providers(nexus_key(self.mgr.settings), nexus_enabled(self.mgr.settings))
+        self.providers = prov.all_providers(self.mgr.nexus)
         self.browser = BrowseTab(self.providers, os.path.join(self.mgr.cache_dir, "thumbs"))
         self.browser.layout().setContentsMargins(24, 18, 24, 8)
         self.browser.logLine.connect(self.say)
@@ -1298,9 +1264,9 @@ class MainWindow(QMainWindow):
         """Ask Nexus Mods for the category of each mod that came from there and has none recorded."""
         nexus = self._nexus()
         targets = [m for m in self.mgr.mods if m.origin.startswith("nexus:") and not m.category]
-        if not nexus.api_key or not targets:
+        if not nexus.signed_in or not targets:
             if not quiet:
-                QMessageBox.information(self, "Categories", nexus.key_help if not nexus.api_key
+                QMessageBox.information(self, "Categories", nexus.sign_in_help if not nexus.signed_in
                                         else "Every mod from Nexus Mods already has its category.")
             return
 
@@ -1529,13 +1495,13 @@ class MainWindow(QMainWindow):
         high = [m["name"] for m in fetch if m["risk"] == "high"]
         text += ("\nThen your mods and plugins are put in the list's order, and mods the list has switched off are switched off. "
                  "Mods you have that the list does not mention are kept, after the listed ones.")
-        if fetch and not self._nexus().api_key:
-            text += "\n\nNothing can be downloaded, so only the order would be applied: %s" % self._nexus().key_help
+        if fetch and not self._nexus().signed_in:
+            text += "\n\nNothing can be downloaded, so only the order would be applied: %s" % self._nexus().sign_in_help
         if QMessageBox.question(self, "Load mod list", text + "\n\nGo ahead?") != QMessageBox.StandardButton.Yes:
             return
         self.say("Loading mod list \"%s\" from %s." % (data["name"], path))
         left = []
-        if fetch and self._nexus().api_key:
+        if fetch and self._nexus().signed_in:
             _done, left = self.install_queue(self._nexus(), [
                 {"name": m["name"], "mod_id": m["origin"].split(":", 1)[1], "url": m["page"], "file_id": m["file_id"],
                  "file_name": m["file_name"]} for m in fetch], "Mod list")
@@ -1678,8 +1644,8 @@ class MainWindow(QMainWindow):
 
     def check_updates(self) -> None:
         nexus = self._nexus()
-        if not nexus.api_key:
-            QMessageBox.information(self, "Check for updates", nexus.key_help)
+        if not nexus.signed_in:
+            QMessageBox.information(self, "Check for updates", nexus.sign_in_help)
             return
         targets = [m for m in self.mgr.mods if m.origin.startswith("nexus:") and m.file_id]
         skipped = len([m for m in self.mgr.mods if m.source != SWAP_SOURCE and m.source not in OLD_SWAP_SOURCES]) - len(targets)
@@ -2045,7 +2011,7 @@ class MainWindow(QMainWindow):
         owners, loose = {}, []
         for plugin, files in wanted.items():
             mod = self._owner_of(plugin)
-            if mod is not None and mod.origin.startswith("nexus:") and nexus.api_key:
+            if mod is not None and mod.origin.startswith("nexus:") and nexus.signed_in:
                 owners.setdefault(mod.id, (mod, []))[1].extend(f for f in files if f not in owners[mod.id][1])
             else:
                 loose.extend(f for f in files if f not in loose)
@@ -2330,11 +2296,11 @@ class MainWindow(QMainWindow):
     # -- installing from a provider -------------------------------------
 
     def _register_menu_entry(self) -> None:
-        """Refresh the menu entry: it claims Nexus download links only while the Nexus features are on."""
+        """Refresh the menu entry: it claims Nexus download links only while signed in to Nexus Mods."""
         if getattr(sys, "frozen", False):
             import desktop
             icon = os.path.join(getattr(sys, "_MEIPASS", ""), "icon.svg")
-            note = desktop.register(os.path.abspath(sys.executable), icon, self.mgr.base_dir, nexus_enabled(self.mgr.settings))
+            note = desktop.register(os.path.abspath(sys.executable), icon, self.mgr.base_dir, self.mgr.nexus.signed_in)
             if note:
                 self.say(note)
 
@@ -2517,8 +2483,8 @@ class MainWindow(QMainWindow):
                                                     "manages Fallout 4." % link.game)
             return
         nexus = self._nexus()
-        if not nexus.api_key:
-            QMessageBox.information(self, APP_NAME, "That download link from Nexus Mods cannot be used yet.\n\n" + nexus.key_help)
+        if not nexus.signed_in:
+            QMessageBox.information(self, APP_NAME, "That download link from Nexus Mods cannot be used yet.\n\n" + nexus.sign_in_help)
             return
         try:
             mod, file = run_busy(self, "Reading the mod's details…", lambda: nexus.file_info(link.mod_id, link.file_id))
@@ -2764,23 +2730,33 @@ class MainWindow(QMainWindow):
     def run_setup(self) -> None:
         """The first-time setup. Also reachable from Settings."""
         from firstrun import SetupWizard
-        key_before = (str(self.mgr.settings.get("nexus_key", "")), nexus_enabled(self.mgr.settings))
+        before = self.mgr.nexus.signed_in
         dlg = SetupWizard(self, self.mgr, lambda: (apply_theme(QApplication.instance(), self.mgr), self.restyle()), run_busy)
         self._setup_dialog = dlg
         dlg.exec()
+        self._nexus_changed(before)
         if dlg.finished_setup:
             self.say("Setup finished. Welcome aboard.")
-            if (str(self.mgr.settings.get("nexus_key", "")), nexus_enabled(self.mgr.settings)) != key_before:
-                self._register_menu_entry()
-                self.providers = prov.all_providers(nexus_key(self.mgr.settings), nexus_enabled(self.mgr.settings))
-                self.browser.set_providers(self.providers)
             self.order = None
             self.cheer()
         self.restyle()
 
+    def _nexus_changed(self, before: bool) -> None:
+        """After Settings or the setup: if somebody signed in or out of Nexus Mods, let the rest of the app know."""
+        if self.mgr.nexus.signed_in == before:
+            return
+        self._register_menu_entry()
+        self.providers = prov.all_providers(self.mgr.nexus)
+        self.browser.set_providers(self.providers)
+        if self.tabs.currentIndex() == 1:
+            self.browser.ensure_loaded()
+
     def open_settings(self) -> None:
+        before = self.mgr.nexus.signed_in
         dlg = SettingsDialog(self, self.mgr)
-        if not dlg.exec():
+        accepted = dlg.exec()
+        self._nexus_changed(before)
+        if not accepted:
             if dlg.setup_requested:
                 self.run_setup()
             return
@@ -2808,14 +2784,6 @@ class MainWindow(QMainWindow):
         self._setup_presence()
         if on:
             QTimer.singleShot(6000, lambda: self.say("Discord: %s." % self.presence.status) if self.presence is not None else None)
-        if dlg.result_key != str(self.mgr.settings.get("nexus_key", "")) or dlg.result_nexus_on != nexus_enabled(self.mgr.settings):
-            self.mgr.settings["nexus_key"] = dlg.result_key
-            self.mgr.settings["nexus_enabled"] = dlg.result_nexus_on
-            self.providers = prov.all_providers(nexus_key(self.mgr.settings), dlg.result_nexus_on)
-            self._register_menu_entry()
-            self.browser.set_providers(self.providers)
-            if self.tabs.currentIndex() == 1:
-                self.browser.ensure_loaded()
         if dlg.result_game and (game_changed or dlg.result_prefix != self.mgr.prefix):
             self.mgr.set_game(dlg.result_game, dlg.result_prefix)
         self.mgr.save()

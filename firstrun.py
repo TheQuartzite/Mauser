@@ -6,16 +6,16 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QStackedWidget,
+    QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QPushButton, QStackedWidget,
     QVBoxLayout, QWidget,
 )
 
 import gamever
-import providers as prov
 import steam
 import theme
 import common
-from common import APP_NAME, nexus_enabled
+from common import APP_NAME
+from signin import SignInRow
 
 STOPS = (("WELCOME ABOARD", "Welcome aboard"),
          ("FIND THE GAME", "Where is Fallout 4?"),
@@ -146,22 +146,8 @@ class SetupWizard(QDialog):
                           line, self.game_status)
 
     def _page_nexus(self) -> QWidget:
-        self.nexus_on = QCheckBox("Switch on the experimental Nexus Mods features")
-        self.nexus_on.setChecked(nexus_enabled(self.mgr.settings))
-        self.key = QLineEdit(str(self.mgr.settings.get("nexus_key", "")))
-        self.key.setEchoMode(QLineEdit.EchoMode.Password)
-        self.key.setPlaceholderText("Personal API key")
-        self.check_btn = QPushButton("Check")
-        self.check_btn.clicked.connect(self._check_key)
-        line = QHBoxLayout()
-        line.addWidget(self.key, 1)
-        line.addWidget(self.check_btn)
-        self.key_status = self._text("")
-        for w in (self.key, self.check_btn):
-            w.setEnabled(self.nexus_on.isChecked())
-            self.nexus_on.toggled.connect(w.setEnabled)
+        self.sign_in = None
         if not common.NEXUS_AVAILABLE:
-            self.nexus_on.setChecked(bool(self.mgr.settings.get("nexus_enabled")))     # kept as it was, unseen
             return self._page(
                 self._text("To install a mod, download its file from Nexus Mods (or anywhere else) in your web browser, "
                            "then press <b>Install mod</b> in %s or drop the file on the window." % APP_NAME),
@@ -169,16 +155,15 @@ class SetupWizard(QDialog):
                            "version</b>. They need approval from Nexus Mods, which %s has asked for and does not have "
                            "yet. They will return in a later version if it is granted." % APP_NAME),
                 self._text("Nothing to set up at this stop."))
+        self.sign_in = SignInRow(self.mgr.nexus)
+        self.sign_in.changed.connect(lambda: self.vinny.set_state("done"))
+        self.finished.connect(lambda _r: self.sign_in.close_down())
         return self._page(
             self._text("%s works without Nexus Mods: download a mod's file in your web browser, then use <b>Install mod</b> "
                        "or drop the file on the window. This stop is optional." % APP_NAME),
-            self._text("<b>Experimental:</b> browsing Nexus Mods inside the app, one-click installs and update checks. "
-                       "They use your own Nexus account's key. Nexus Mods has not yet approved %s for this, and its rules "
-                       "allow personal keys only for personal use and testing, so these features may stop working." % APP_NAME),
-            self.nexus_on,
-            self._text("If you switch them on: sign in at nexusmods.com, open your account settings, go to <b>API Keys</b> "
-                       "and copy the <b>Personal API Key</b> at the bottom of that page. It stays on this computer."),
-            line, self.key_status)
+            self._text("If you sign in, you can also browse Nexus Mods inside the app, install with one click and check for "
+                       "updates. You sign in in your browser, and can sign out again in Settings."),
+            self.sign_in)
 
     def _page_look(self) -> QWidget:
         self.theme_box = QComboBox()
@@ -291,25 +276,6 @@ class SetupWizard(QDialog):
                                                     "not installed. Many mods need it; it can be added later"))
         self.game_status.setText("<br>".join(rows))
 
-    # -- stop 3: Nexus ---------------------------------------------------------
-
-    def _check_key(self) -> None:
-        key = self.key.text().strip() if self.nexus_on.isChecked() else ""
-        if not key:
-            self.key_status.setText("No key entered. That is fine; add one later in Settings.")
-            return
-        try:
-            call = prov.NexusProvider(key).validate
-            user = self._run_busy(self, "Checking the key with Nexus Mods…", call) if self._run_busy else call()
-        except prov.ProviderError as e:
-            self.key_status.setText('<span style="color: %s; font-weight: 600">%s</span>' % (theme.c("problem"), e))
-            self.vinny.set_state("error")
-            return
-        self.key_status.setText("<b>Signed in as %s.</b> %s" % (
-            user.get("name") or "unknown", "Premium account: installs are one click." if user.get("is_premium")
-            else "Free account: installs go through the download button on the Nexus page."))
-        self.vinny.set_state("done")
-
     # -- stop 4: the look ------------------------------------------------------
 
     def _look_changed(self) -> None:
@@ -333,17 +299,13 @@ class SetupWizard(QDialog):
     def _nexus_summary(self) -> str:
         if not common.NEXUS_AVAILABLE:
             return "from files you download yourself (Nexus Mods support is not available in this version)"
-        if not self.nexus_on.isChecked():
-            return "from files you download yourself; the Nexus Mods features are off"
-        return ("experimental Nexus Mods features on, key entered" if self.key.text().strip()
-                else "experimental Nexus Mods features on, but no key yet (Settings)")
+        return ("Nexus Mods inside the app, signed in" if self.mgr.nexus.signed_in
+                else "from files you download yourself; you can sign in to Nexus Mods later in Settings")
 
     def _finish(self) -> None:
         folder = self.game_dir()
         if folder and os.path.realpath(folder) != os.path.realpath(self.mgr.game_dir or "/nonexistent"):
             self.mgr.set_game(folder, self.mgr.prefix)
-        self.mgr.settings["nexus_key"] = self.key.text().strip()
-        self.mgr.settings["nexus_enabled"] = self.nexus_on.isChecked()
         self.mgr.settings["theme"] = self.theme_box.currentData()
         self.mgr.settings["tile"] = self.tile_box.currentData()
         self.mgr.settings["setup_done"] = True

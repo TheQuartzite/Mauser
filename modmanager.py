@@ -190,8 +190,7 @@ def run_gui() -> int:
         QTimer.singleShot(250, win.run_setup)
     if FROZEN:
         import desktop
-        from common import nexus_enabled
-        note = desktop.register(os.path.abspath(sys.executable), icon, default_base_dir(), nexus_enabled(manager.settings))
+        note = desktop.register(os.path.abspath(sys.executable), icon, default_base_dir(), manager.nexus.signed_in)
         if note:
             QTimer.singleShot(0, lambda: win.say(note))
 

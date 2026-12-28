@@ -59,21 +59,24 @@ Four themes. A mouse called Vinny who carries the parcels.
 
 ![The first-time setup, with Vinny at the departure board](docs/first-run.png)
 
-## Nexus Mods: switched off for now
+## Nexus Mods: not available yet
 
 Mauser was built to browse Nexus Mods, install with one click, follow
-requirement links and check for updates. From version 1.0.1 all of that is
-**switched off**, and there is no setting to turn it back on.
+requirement links and check for updates. None of that is available in this
+version. Those features need Nexus Mods to approve the app, and I have asked.
+Until they do, Mauser does not talk to Nexus at all.
 
-Those features need permission from Nexus Mods to use their API in a public
-app. I have asked, and there is a queue. Until I hear back, Mauser does not
-talk to Nexus at all. The code is still here, behind one switch
-(`NEXUS_AVAILABLE` in `common.py`), and it comes back in a release if
-approval does.
+When it is approved, you will sign in with your Nexus Mods account in your web
+browser (OAuth 2.0 with PKCE). Mauser does not use API keys and has nowhere to
+enter one. The sign-in code is in `nexus_auth.py`. It needs a client ID that
+only Nexus Mods can issue, and stays off without it.
 
-Nothing else depends on it. Download a mod in your web browser, then install
-it from the file. If you had entered an API key in 1.0, it is left in your
-settings untouched and unused.
+If you entered an API key in version 1.0, version 1.2.1 deletes it from
+Mauser's settings the first time it starts. You can also revoke it on the
+[API access page](https://www.nexusmods.com/users/myaccount?tab=api).
+
+Nothing else depends on this. Download a mod in your web browser, then install
+it from the file.
 
 ## Getting it
 

@@ -320,7 +320,7 @@ class BrowseTab(QWidget):
         return self.providers[max(0, self.provider_box.currentIndex())]
 
     def set_providers(self, provider_list: list) -> None:
-        """Swap in freshly configured providers (after the API key changes)."""
+        """Swap in freshly configured providers (after signing in or out)."""
         index = self.provider_box.currentIndex()
         self.providers = provider_list
         self._loaded_once = False
@@ -519,8 +519,8 @@ class BrowseTab(QWidget):
 
         def done(value_, error):
             if error is not None:
-                if isinstance(error, prov.NeedsKey):
-                    self._note("%s %s" % (error, provider.key_help), True)
+                if isinstance(error, prov.NeedsSignIn):
+                    self._note("%s %s" % (error, provider.sign_in_help), True)
                 elif isinstance(error, prov.ProviderError):
                     self._note(str(error), True)
                 else:
@@ -711,8 +711,8 @@ class BrowseTab(QWidget):
         def done(details, error):
             if error is not None:
                 text = str(error)
-                if isinstance(error, prov.NeedsKey):
-                    text = "%s %s" % (error, provider.key_help)
+                if isinstance(error, prov.NeedsSignIn):
+                    text = "%s %s" % (error, provider.sign_in_help)
                 self.facts.setText(html.escape(text))
                 self.page_btn.setEnabled(bool(mod.url))
                 self.current = prov.ModDetails(mod)

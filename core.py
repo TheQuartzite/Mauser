@@ -17,6 +17,7 @@ import tempfile
 from dataclasses import dataclass, field
 from typing import Optional
 
+import nexus_auth
 from steam import GamePaths, normalize_game_dir
 
 APP_DIR_NAME = "mauser"
@@ -105,9 +106,10 @@ class Manager:
         self.game_dir = ""
         self.prefix = ""
         self.link_mode = "auto"       # "auto" (hard link, then symlink, then copy), "symlink" or "copy"
-        self.settings: dict = {}      # other saved options, e.g. the Nexus API key
+        self.settings: dict = {}      # other saved options
         self.downloads_dir = os.path.join(self.base_dir, "downloads")
         self.cache_dir = os.path.join(self.base_dir, "cache")
+        self.nexus = nexus_auth.Account(os.path.join(self.base_dir, "nexus-login.json"))
         self._load()
 
     # -- state --------------------------------------------------------------
@@ -126,6 +128,11 @@ class Manager:
         self.link_mode = mode if mode in ("auto", "symlink", "copy") else "auto"
         if isinstance(doc.get("settings"), dict):
             self.settings = doc["settings"]
+            if self._drop_old_key(self.settings):
+                try:
+                    self._write_json(self.state_path, doc, private=True)
+                except OSError:
+                    pass                                     # it is gone from memory; the next save removes it from the file
         for m in doc.get("mods", []):
             try:
                 mod = Mod.from_json(m)
@@ -133,6 +140,14 @@ class Manager:
                 continue
             if os.path.isdir(self.mod_dir(mod)):
                 self.mods.append(mod)
+
+    @staticmethod
+    def _drop_old_key(settings: dict) -> bool:
+        """Version 1.0 let people enter a personal Nexus Mods API key. Keys are no longer used: delete a saved one."""
+        found = [k for k in ("nexus_key", "nexus_enabled") if k in settings]
+        for k in found:
+            del settings[k]
+        return bool(found)
 
     def save(self) -> None:
         doc = {"game_dir": self.game_dir, "prefix": self.prefix, "link_mode": self.link_mode,
@@ -143,7 +158,7 @@ class Manager:
     def _write_json(path: str, doc, private: bool = False, compact: bool = False) -> None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         tmp = path + ".tmp"
-        # private files (they hold the API key) are readable by the owner only
+        # private files are readable by the owner only
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(doc, f, indent=None if compact else 1, separators=(",", ":") if compact else None)
